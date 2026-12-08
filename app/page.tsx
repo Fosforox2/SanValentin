@@ -22,6 +22,7 @@ const POEMA: string[] = [
 
 const NOMBRE = "Nieves"
 const TITULO = "Feliz San Valentín"
+const FIRMA = "Diego Martínez Silva" // aparece bajo el corazón al acabar el poema
 // ============================================================
 
 type Phase = "intro" | "seed" | "impact" | "growing" | "blooming" | "moving" | "poem"
@@ -31,29 +32,13 @@ interface Vec {
   y: number
 }
 
-interface Furrow {
-  f: number
-  ph: number
-  fr: number
-}
-
-interface Knot {
-  t: number
-  f: number
-  r: number
-}
-
 // The tree is built once in "unit" space: base at (0,0), up is -y,
 // a height of ~1 unit. It is scaled to pixels when drawn.
 interface Branch {
-  pts: Vec[]
-  w0: number
-  w1: number
+  pts: Vec[] // smooth centre line
+  hw: number[] // final half-width at every point
   t0: number
   t1: number
-  flare: boolean
-  furrows: Furrow[]
-  knots: Knot[]
 }
 
 interface Tip extends Vec {
@@ -80,7 +65,7 @@ interface Leaf {
   popped: boolean
 }
 
-type ParticleKind = "spark" | "heart" | "petal"
+type ParticleKind = "spark" | "heart" | "petal" | "soil" | "mote"
 
 interface Particle {
   kind: ParticleKind
@@ -124,6 +109,11 @@ interface Layout {
   poem: PoemLine[]
   poemX: number
   poemEndY: number
+  blockEndY: number
+  sigX: number
+  sigY: number
+  sigW: number
+  sigFs: number
   moonX: number
   moonY: number
   moonR: number
@@ -139,14 +129,14 @@ const GOLD = 0
 const PINK = 1
 const WHITE = 2
 
-// Night-tinted bark, lit by the moon from the upper right
+// Night-tinted wood, lit by the moon from the upper right
 const BARK = {
-  dark: "#0d0807",
-  base: "#1b1310",
-  mid: "#2f241f",
-  light: "#4a3a31",
-  high: "#6b5647",
-  twig: "#3b2d26",
+  shadow: "#0e070c",
+  base: "#22131b",
+  lit: "#4a2f3d",
+  sheen: "#76505f",
+  twig: "#2e1a24",
+  rim: "rgba(255,200,222,0.38)",
 }
 const LIGHT_DIR = { x: 0.55, y: -0.83 }
 
@@ -347,109 +337,108 @@ function makeCloudSprite(seed: number): HTMLCanvasElement {
 }
 
 // ── Tree generation (organic, random each visit) ──
+// Branches are smooth curves (a gentle bend plus a soft S), each child starts
+// with the exact thickness of its parent at that point, so the silhouette
+// flows without steps or blobs.
 function buildTree(seed: number): Tree {
   const r = mulberry32(seed)
   const rand = (a: number, b: number) => a + r() * (b - a)
   const branches: Branch[] = []
   const tips: Tip[] = []
 
-  const barkDetail = (width: number) => {
-    const furrows: Furrow[] = []
-    if (width > 0.007) {
-      const n = clamp(Math.round(width * 190), 2, 9)
-      for (let i = 0; i < n; i++) {
-        furrows.push({ f: -0.82 + (1.64 * (i + 0.5)) / n + rand(-0.07, 0.07), ph: rand(0, 6.3), fr: rand(0.6, 1.4) })
-      }
-    }
-    const knots: Knot[] = []
-    if (width > 0.011 && r() < 0.75) {
-      const n = r() < 0.4 ? 2 : 1
-      for (let i = 0; i < n; i++) knots.push({ t: rand(0.2, 0.85), f: rand(-0.45, 0.45), r: rand(0.6, 1.1) })
-    }
-    return { furrows, knots }
-  }
-
-  // Roots, spread to both sides of the trunk, growing first
-  for (let i = 0; i < 7; i++) {
-    const side = i % 2 === 0 ? 1 : -1
-    const ra = rand(0.1, 0.9)
-    const rl = rand(0.04, 0.11)
-    const sx = rand(-0.008, 0.008)
-    const cx = side * Math.cos(ra) * rl * 0.6
-    const cy = Math.sin(ra) * rl * 0.2 + 0.004
-    const ex = side * Math.cos(ra) * rl * 1.1
-    const ey = Math.sin(ra) * rl * 0.25 + 0.01
-    const pts: Vec[] = []
-    for (let j = 0; j <= 8; j++) {
-      const t = j / 8
-      pts.push({
-        x: (1 - t) ** 2 * sx + 2 * t * (1 - t) * cx + t * t * ex,
-        y: 2 * t * (1 - t) * cy + t * t * ey,
-      })
-    }
-    branches.push({ pts, w0: rand(0.008, 0.016), w1: 0.0015, t0: 0, t1: 0.12, flare: false, furrows: [], knots: [] })
-  }
-
-  const grow = (x: number, y: number, angle: number, len: number, width: number, depth: number, t0: number, flare = false) => {
-    if (depth <= 0 || len < 0.006) return
-    const segs = Math.max(6, Math.round(len * 90))
+  const curve = (x: number, y: number, angle: number, len: number, wiggle: number, lift: number) => {
+    const segs = Math.max(10, Math.round(len * 80))
+    const step = len / segs
+    const bend = rand(-1, 1) * 0.45 * wiggle
+    const sAmp = rand(-1, 1) * 0.35 * wiggle
+    const sPh = rand(0, Math.PI * 2)
     const pts: Vec[] = [{ x, y }]
     let a = angle
     let cx = x
     let cy = y
-    const step = len / segs
     for (let i = 1; i <= segs; i++) {
-      a += rand(-0.06, 0.06) * (1 + (7 - depth) * 0.15)
-      a += (-Math.PI / 2 - a) * 0.006 // reach gently for the light
+      a += bend / segs + (Math.sin((i / segs) * Math.PI * 2 + sPh) * sAmp) / segs
+      a += (-Math.PI / 2 - a) * lift // reach gently for the light
       cx += Math.cos(a) * step
       cy += Math.sin(a) * step
       pts.push({ x: cx, y: cy })
     }
-    const dur = 0.05 + len * 1.1
-    const t1 = t0 + dur
-    const w1 = width * 0.58
-    branches.push({ pts, w0: width, w1, t0, t1, flare, ...barkDetail(width) })
+    return { pts, end: a }
+  }
 
-    const end = pts[pts.length - 1]
-    if (depth <= 2) tips.push({ x: end.x, y: end.y, t: t1 })
+  const widths = (n: number, w0: number, w1: number, flare: boolean) => {
+    const hw: number[] = []
+    for (let i = 0; i < n; i++) {
+      const t = i / (n - 1)
+      let w = lerp(w0, w1, t ** 0.85)
+      if (flare) w *= 1 + 0.9 * Math.exp(-t * 13)
+      hw.push(w * 0.5)
+    }
+    return hw
+  }
+
+  // Short buttress roots that hug the ground at the foot of the trunk
+  for (let i = 0; i < 4; i++) {
+    const side = i % 2 === 0 ? 1 : -1
+    const down = rand(0.06, 0.22)
+    const ang = side > 0 ? down : Math.PI - down
+    const { pts } = curve(side * rand(0.004, 0.012), -0.004, ang, rand(0.035, 0.06), 0.3, 0)
+    branches.push({ pts, hw: widths(pts.length, rand(0.02, 0.028), 0.002, false), t0: 0, t1: 0.08 })
+  }
+
+  const grow = (x: number, y: number, angle: number, len: number, w0: number, depth: number, t0: number, flare = false) => {
+    if (depth <= 0 || len < 0.008) return
+    const { pts, end: a } = curve(x, y, angle, len, depth > 6 ? 0.8 : 1, 0.006)
+    const w1 = w0 * 0.6
+    const hw = widths(pts.length, w0, w1, flare)
+    const dur = 0.06 + len * 1.05
+    const t1 = t0 + dur
+    branches.push({ pts, hw, t0, t1 })
+
+    const tip = pts[pts.length - 1]
+    if (depth <= 2) tips.push({ x: tip.x, y: tip.y, t: t1 })
     if (depth === 2) {
       const m = pts[Math.floor(pts.length * 0.5)]
       tips.push({ x: m.x, y: m.y, t: t0 + dur * 0.5 })
     }
     if (depth <= 1) return
 
-    const n = depth > 2 ? Math.floor(rand(2, 4)) : Math.floor(rand(1, 3))
+    // fork at the end: children start just before the parent finishes,
+    // so the growth flows instead of advancing in steps
+    const n = depth > 2 ? (r() < 0.35 ? 3 : 2) : r() < 0.55 ? 2 : 1
+    const flip = r() < 0.5 ? 1 : -1
     for (let b = 0; b < n; b++) {
-      const spread = rand(0.25, 0.85) * (b % 2 === 0 ? 1 : -1)
+      const sgn = (b % 2 === 0 ? 1 : -1) * flip
+      const spread = b === 0 ? rand(0.12, 0.45) * sgn : rand(0.35, 0.8) * sgn
       grow(
-        end.x, end.y,
-        a + spread + rand(-0.12, 0.12),
-        len * rand(0.5, 0.72),
-        // the first child carries on the parent's thickness, so no blunt ends
-        b === 0 ? w1 * 0.98 : Math.min(w1, width * rand(0.5, 0.62)),
+        tip.x, tip.y,
+        a + spread,
+        len * rand(0.56, 0.76),
+        b === 0 ? w1 : w1 * rand(0.72, 0.9),
         depth - 1,
-        t1 + b * 0.025,
+        t0 + dur * 0.9 + b * 0.02,
       )
     }
 
-    const sideBranch = (from: number, to: number, spreadMin: number, spreadMax: number, lenMin: number, lenMax: number, wMul: number, dDepth: number) => {
+    // side branches along the limb, born with the limb's local thickness
+    const side = (from: number, to: number, lenMul: number, dDepth: number) => {
       const idx = Math.floor(pts.length * rand(from, to))
       const p = pts[idx]
-      const dir = rand(0, 1) > 0.5 ? 1 : -1
+      const dir = r() < 0.5 ? 1 : -1
       grow(
         p.x, p.y,
-        a + rand(spreadMin, spreadMax) * dir,
-        len * rand(lenMin, lenMax),
-        width * wMul,
+        a + rand(0.55, 1.05) * dir,
+        len * lenMul,
+        hw[idx] * 2 * rand(0.45, 0.6),
         depth - dDepth,
-        t0 + dur * (idx / segs) + 0.02,
+        t0 + dur * (idx / pts.length) * 0.95 + 0.01,
       )
     }
-    if (depth > 3) sideBranch(0.35, 0.55, 0.5, 1.1, 0.28, 0.42, 0.35, 2)
-    if (depth > 4) sideBranch(0.15, 0.35, 0.6, 1.3, 0.2, 0.35, 0.3, 3)
+    if (depth > 3) side(0.35, 0.6, rand(0.3, 0.45), 2)
+    if (depth > 4) side(0.15, 0.35, rand(0.22, 0.36), 3)
   }
 
-  grow(0, 0, -Math.PI / 2 + rand(-0.04, 0.04), 0.38, 0.045, 7, 0.06, true)
+  grow(0, 0, -Math.PI / 2 + rand(-0.08, 0.08), 0.3, 0.05, 7, 0.06, true)
 
   // Normalise growth timeline to 0..1
   let maxT = 0
@@ -459,6 +448,9 @@ function buildTree(seed: number): Tree {
     b.t1 /= maxT
   }
   for (const tp of tips) tp.t /= maxT
+
+  // thin branches first, so every limb covers the base of its children
+  branches.sort((p, q) => p.hw[0] - q.hw[0])
 
   let minX = 0
   let maxX = 0
@@ -505,221 +497,120 @@ function buildLeaves(tree: Tree, seed: number): Leaf[] {
   return items.map((it) => it.leaf)
 }
 
-// ── Bark rendering ──
-interface BranchGeo {
-  c: Vec[]
-  n: Vec[]
-  hw: number[]
-  side: number
-  dir: Vec
+// ── Tree rendering ──
+// Each branch is one smooth, tapered shape with a soft cylindrical gradient
+// and a moonlit rim. While growing, a branch is a slim shoot with a pointed
+// tip that thickens as the tree matures.
+interface GrowTip {
+  x: number
+  y: number
+  s: number
 }
 
-// Centre line, normals and half-widths of a (possibly half-grown) branch
-function branchGeometry(b: Branch, local: number): BranchGeo | null {
-  const pts = b.pts
-  const last = pts.length - 1
-  const f = local * last
-  const k = Math.floor(f)
-  const c = pts.slice(0, k + 1)
-  if (k < last) {
-    const a = pts[k]
-    const d = pts[k + 1]
-    const fr = f - k
-    c.push({ x: a.x + (d.x - a.x) * fr, y: a.y + (d.y - a.y) * fr })
+// Edge through the midpoints of its points: a smooth curve with no kinks
+function smoothEdge(ctx: CanvasRenderingContext2D, P: Vec[], move: boolean) {
+  if (move) ctx.moveTo(P[0].x, P[0].y)
+  else ctx.lineTo(P[0].x, P[0].y)
+  for (let i = 1; i < P.length - 1; i++) {
+    ctx.quadraticCurveTo(P[i].x, P[i].y, (P[i].x + P[i + 1].x) / 2, (P[i].y + P[i + 1].y) / 2)
   }
-  if (c.length < 2) return null
-  const n: Vec[] = []
-  const hw: number[] = []
-  for (let i = 0; i < c.length; i++) {
-    const prev = c[Math.max(i - 1, 0)]
-    const next = c[Math.min(i + 1, c.length - 1)]
-    const dx = next.x - prev.x
-    const dy = next.y - prev.y
-    const len = Math.hypot(dx, dy) || 1
-    n.push({ x: -dy / len, y: dx / len })
-    const t = (i / (c.length - 1)) * local
-    let w = b.w0 + (b.w1 - b.w0) * t
-    if (b.flare) w *= 1 + 0.75 * Math.exp(-t * 16)
-    hw.push(w * 0.5)
-  }
-  const ex = c[c.length - 1].x - c[0].x
-  const ey = c[c.length - 1].y - c[0].y
-  const el = Math.hypot(ex, ey) || 1
-  // which side of the branch faces the moon
-  const side = -ey * LIGHT_DIR.x + ex * LIGHT_DIR.y >= 0 ? 1 : -1
-  return { c, n, hw, side, dir: { x: ex / el, y: ey / el } }
+  const e = P[P.length - 1]
+  ctx.lineTo(e.x, e.y)
 }
 
-// Strip of the branch between two signed fractions of its half-width
-function bandPath(ctx: CanvasRenderingContext2D, g: BranchGeo, fa: number, fb: number) {
-  const { c, n, hw, side } = g
-  ctx.beginPath()
-  for (let i = 0; i < c.length; i++) {
-    const o = hw[i] * fa * side
-    const x = c[i].x + n[i].x * o
-    const y = c[i].y + n[i].y * o
-    if (i === 0) ctx.moveTo(x, y)
-    else ctx.lineTo(x, y)
-  }
-  for (let i = c.length - 1; i >= 0; i--) {
-    const o = hw[i] * fb * side
-    ctx.lineTo(c[i].x + n[i].x * o, c[i].y + n[i].y * o)
-  }
-  ctx.closePath()
-}
-
-function linePath(ctx: CanvasRenderingContext2D, g: BranchGeo, f: number, from = 0) {
-  const { c, n, hw, side } = g
-  ctx.beginPath()
-  for (let i = from; i < c.length; i++) {
-    const o = hw[i] * f * side
-    const x = c[i].x + n[i].x * o
-    const y = c[i].y + n[i].y * o
-    if (i === from) ctx.moveTo(x, y)
-    else ctx.lineTo(x, y)
-  }
-}
-
-function renderTree(ctx: CanvasRenderingContext2D, tree: Tree, p: number, px: number) {
-  ctx.lineJoin = "round"
-  ctx.lineCap = "round"
+function renderTree(ctx: CanvasRenderingContext2D, tree: Tree, p: number, px: number, tipsOut?: GrowTip[]) {
   for (const b of tree.branches) {
     if (p <= b.t0) continue
-    const local = Math.min(1, (p - b.t0) / (b.t1 - b.t0))
-    const g = branchGeometry(b, local)
-    if (!g) continue
-    const widthPx = g.hw[0] * 2 * px
+    const raw = clamp((p - b.t0) / (b.t1 - b.t0))
+    const local = 1 - (1 - raw) ** 2
+    const growing = local < 1
+    // secondary growth: limbs keep thickening until the tree is complete
+    const thick = p >= 1 ? 1 : lerp(0.4, 1, easeOutCubic(clamp((p - b.t0) / Math.max(1e-4, 1 - b.t0))))
 
-    if (widthPx < 2.4) {
-      bandPath(ctx, g, -1, 1)
+    // centre line up to the current length
+    const last = b.pts.length - 1
+    const f = local * last
+    const k = Math.floor(f)
+    const c = b.pts.slice(0, k + 1)
+    const hw = b.hw.slice(0, k + 1)
+    if (k < last) {
+      const fr = f - k
+      const a = b.pts[k]
+      const d = b.pts[k + 1]
+      c.push({ x: lerp(a.x, d.x, fr), y: lerp(a.y, d.y, fr) })
+      hw.push(lerp(b.hw[k], b.hw[k + 1], fr))
+    }
+    const n = c.length
+    if (n < 2) continue
+
+    const left: Vec[] = []
+    const right: Vec[] = []
+    const nor: Vec[] = []
+    let maxW = 0
+    for (let i = 0; i < n; i++) {
+      const pa = c[Math.max(i - 1, 0)]
+      const pb = c[Math.min(i + 1, n - 1)]
+      const dx = pb.x - pa.x
+      const dy = pb.y - pa.y
+      const len = Math.hypot(dx, dy) || 1
+      const nx = -dy / len
+      const ny = dx / len
+      let w = hw[i] * thick
+      if (growing) {
+        // pointed, still-soft shoot at the growing end
+        const s = i / (n - 1)
+        w *= 0.18 + 0.82 * Math.sqrt(clamp((1 - s) / 0.35))
+      }
+      maxW = Math.max(maxW, w)
+      nor.push({ x: nx, y: ny })
+      left.push({ x: c[i].x + nx * w, y: c[i].y + ny * w })
+      right.push({ x: c[i].x - nx * w, y: c[i].y - ny * w })
+    }
+
+    // outline: left edge, rounded tip, right edge back to the base
+    const ne = nor[n - 1]
+    const we = Math.hypot(left[n - 1].x - c[n - 1].x, left[n - 1].y - c[n - 1].y)
+    const th = Math.atan2(ne.y, ne.x)
+    ctx.beginPath()
+    smoothEdge(ctx, left, true)
+    ctx.arc(c[n - 1].x, c[n - 1].y, we, th, th - Math.PI, true)
+    smoothEdge(ctx, [...right].reverse(), false)
+    ctx.closePath()
+
+    const widthPx = maxW * 2 * px
+    if (growing && tipsOut) tipsOut.push({ x: c[n - 1].x, y: c[n - 1].y, s: maxW })
+    if (widthPx < 2.2) {
       ctx.fillStyle = BARK.twig
       ctx.fill()
       continue
     }
 
-    // joint with the parent (the trunk sits in the ground instead)
-    if (!b.flare) {
-      ctx.beginPath()
-      ctx.arc(g.c[0].x, g.c[0].y, g.hw[0] * 0.92, 0, Math.PI * 2)
-      ctx.fillStyle = BARK.base
-      ctx.fill()
-    }
-
-    // cylindrical shading: shadow side -> lit side
-    bandPath(ctx, g, -1, 1)
-    ctx.fillStyle = BARK.base
+    // cylindrical gradient across the branch, lit side towards the moon
+    const mi = Math.floor(n / 2)
+    const nm = nor[mi]
+    const side = nm.x * LIGHT_DIR.x + nm.y * LIGHT_DIR.y >= 0 ? 1 : -1
+    const wm = Math.max(hw[mi] * thick, 1e-4)
+    const lx = nm.x * side * wm
+    const ly = nm.y * side * wm
+    const grad = ctx.createLinearGradient(c[mi].x - lx, c[mi].y - ly, c[mi].x + lx, c[mi].y + ly)
+    grad.addColorStop(0, BARK.shadow)
+    grad.addColorStop(0.42, BARK.base)
+    grad.addColorStop(0.78, BARK.lit)
+    grad.addColorStop(0.92, BARK.sheen)
+    grad.addColorStop(1, BARK.lit)
+    ctx.fillStyle = grad
     ctx.fill()
-    bandPath(ctx, g, -0.55, 1)
-    ctx.fillStyle = BARK.mid
-    ctx.fill()
-    if (widthPx > 5) {
-      bandPath(ctx, g, -0.1, 0.94)
-      ctx.globalAlpha = 0.85
-      ctx.fillStyle = BARK.light
-      ctx.fill()
-      bandPath(ctx, g, 0.22, 0.78)
-      ctx.globalAlpha = 0.55
-      ctx.fillStyle = BARK.high
-      ctx.fill()
-      bandPath(ctx, g, -1, -0.72)
-      ctx.globalAlpha = 0.6
-      ctx.fillStyle = BARK.dark
-      ctx.fill()
-      ctx.globalAlpha = 1
-    } else {
-      bandPath(ctx, g, 0.15, 0.85)
-      ctx.globalAlpha = 0.7
-      ctx.fillStyle = BARK.light
-      ctx.fill()
-      ctx.globalAlpha = 1
-    }
 
-    // bark furrows (broken, wavy grooves with a lit lip)
-    if (widthPx > 7) {
-      const lw = Math.max(1 / px, b.w0 * 0.045)
-      for (const fu of b.furrows) {
-        for (let pass = 0; pass < 2; pass++) {
-          ctx.beginPath()
-          let drawing = false
-          for (let i = 0; i < g.c.length; i++) {
-            const on = Math.sin(i * 0.41 * fu.fr + fu.ph * 3) > -0.45
-            const f = fu.f + 0.07 * Math.sin(i * 0.7 * fu.fr + fu.ph) + (pass === 1 ? 0.07 : 0)
-            if (Math.abs(f) > 0.95) {
-              drawing = false
-              continue
-            }
-            const o = g.hw[i] * f * g.side
-            const x = g.c[i].x + g.n[i].x * o
-            const y = g.c[i].y + g.n[i].y * o
-            if (on) {
-              if (!drawing) ctx.moveTo(x, y)
-              else ctx.lineTo(x, y)
-              drawing = true
-            } else {
-              drawing = false
-            }
-          }
-          if (pass === 0) {
-            ctx.strokeStyle = "rgba(8,4,3,0.75)"
-            ctx.lineWidth = lw
-          } else {
-            if (fu.f < -0.3) continue
-            ctx.strokeStyle = "rgba(255,220,205,0.13)"
-            ctx.lineWidth = lw * 0.7
-          }
-          ctx.stroke()
-        }
-      }
-
-      // small cross cracks between the furrows
+    // moonlit rim on the lit edge
+    if (widthPx > 3.5) {
+      const edge = side > 0 ? left : right
       ctx.beginPath()
-      for (let i = 1; i < g.c.length - 1; i++) {
-        const hsh = Math.sin((i + b.w0 * 9000) * 12.9898) * 43758.5453
-        const rnd = hsh - Math.floor(hsh)
-        if (rnd > 0.55) continue
-        const f0 = rnd * 3.2 - 0.85
-        const f1 = f0 + 0.18 + rnd * 0.15
-        if (f1 > 0.92) continue
-        const nx = g.n[i].x * g.hw[i] * g.side
-        const ny = g.n[i].y * g.hw[i] * g.side
-        const along = (rnd - 0.27) * g.hw[i] * 0.5
-        ctx.moveTo(g.c[i].x + nx * f0, g.c[i].y + ny * f0)
-        ctx.lineTo(g.c[i].x + nx * f1 + g.dir.x * along, g.c[i].y + ny * f1 + g.dir.y * along)
-      }
-      ctx.strokeStyle = "rgba(8,4,3,0.5)"
-      ctx.lineWidth = lw * 0.7
+      smoothEdge(ctx, edge.slice(0, Math.max(2, edge.length - (growing ? 3 : 0))), true)
+      ctx.strokeStyle = BARK.rim
+      ctx.lineWidth = 1.1 / px
+      ctx.lineCap = "round"
       ctx.stroke()
     }
-
-    // knots
-    if (widthPx > 9) {
-      for (const kn of b.knots) {
-        const idx = Math.floor(kn.t * (b.pts.length - 1))
-        if (idx >= g.c.length - 1) continue
-        const o = g.hw[idx] * kn.f * g.side
-        const kx = g.c[idx].x + g.n[idx].x * o
-        const ky = g.c[idx].y + g.n[idx].y * o
-        const rx = g.hw[idx] * 0.3 * kn.r
-        const ang = Math.atan2(g.dir.y, g.dir.x)
-        ctx.beginPath()
-        ctx.ellipse(kx, ky, rx, rx * 0.55, ang, 0, Math.PI * 2)
-        const kg = ctx.createRadialGradient(kx, ky, 0, kx, ky, rx)
-        kg.addColorStop(0, BARK.dark)
-        kg.addColorStop(0.6, BARK.base)
-        kg.addColorStop(1, "rgba(60,40,32,0.6)")
-        ctx.fillStyle = kg
-        ctx.fill()
-        ctx.strokeStyle = "rgba(160,118,96,0.3)"
-        ctx.lineWidth = Math.max(0.6 / px, rx * 0.18)
-        ctx.stroke()
-      }
-    }
-
-    // moonlit rim
-    linePath(ctx, g, 0.96)
-    ctx.strokeStyle = "rgba(255,206,224,0.32)"
-    ctx.lineWidth = 1.1 / px
-    ctx.stroke()
   }
 }
 
@@ -814,7 +705,7 @@ export default function Page() {
     let fontsReady = false
     let L: Layout = {
       k: 1, groundBase: 0, maxH: 100, wide: false, treeX: 0, treeS: 1, poem: [], poemX: 0, poemEndY: 0,
-      moonX: 0, moonY: 0, moonR: 1,
+      blockEndY: 0, sigX: 0, sigY: 0, sigW: 0, sigFs: 20, moonX: 0, moonY: 0, moonR: 1,
     }
 
     // ── Camera ──
@@ -848,6 +739,10 @@ export default function Page() {
       moveT: 0,
       poemT: 0,
       petalAcc: 0,
+      light: 0, // glow the fallen heart casts on the ground (0..1)
+      shockT: -1, // seconds since the heart hit the ground (-1 = not yet)
+      shake: 0,
+      sinkY: 0, // how deep the heart has sunk into the earth, in px
       shootIn: 5,
       shoot: null as null | { x: number; y: number; vx: number; vy: number; life: number },
     }
@@ -857,6 +752,12 @@ export default function Page() {
     const hillY = (x: number) => {
       const t = x / W
       return L.groundBase + 28 - 112 * t * (1 - t)
+    }
+
+    // Ground surface on screen, as the front layer is seen through the camera
+    const surfaceAt = (sx: number) => {
+      const l = layerAt(DEPTH.front)
+      return hillY((sx - l.tx) / l.z) * l.z + l.ty
     }
 
     // ── Layout (responsive: poem left / tree right on wide screens,
@@ -897,20 +798,30 @@ export default function Page() {
       })
       const ph = y + fs * 0.5
 
+      // end heart + signature below the poem
+      const sigFs = fs * 1.6
+      ctx.font = `${sigFs}px ${SCRIPT}`
+      const sigW = ctx.measureText(FIRMA).width
+      const sigOffset = 22 * k + 16 * k + sigFs * 0.95 // poem end -> signature baseline
+      const blockH = ph + sigOffset + sigFs * 0.45
+      maxW = Math.max(maxW, sigW)
+
       const widthU = tree.maxX - tree.minX + 0.12
       const centerU = (tree.minX + tree.maxX) / 2
       let treeX: number
       let treeS: number
       let poemX: number
       let poemEndY: number
+      let sigX: number
       if (wide) {
         poemX = W * 0.08
-        const top = (H - ph) / 2 - H * 0.03
+        const top = (H - blockH) / 2 - H * 0.02
         for (const ln of poem) {
           ln.x = poemX
           ln.y += top
         }
         poemEndY = top + ph
+        sigX = poemX
         const regionLeft = Math.max(W * 0.48, poemX + maxW + 40)
         const regionW = Math.max(120, W - 16 - regionLeft)
         // never full size, so the camera always has room to pull back
@@ -924,16 +835,22 @@ export default function Page() {
           ln.y += top
         }
         poemEndY = top + ph
-        const available = groundBase - (poemEndY + 40 * k)
+        sigX = W / 2 - sigW / 2
+        const available = groundBase - (top + blockH + 30 * k)
         treeS = clamp(available / (heightU * maxH), 0.3, 0.8)
         treeX = W / 2
       }
+      const sigY = poemEndY + sigOffset
+      const blockEndY = poemEndY - ph + blockH
 
       const moonR = Math.min(W, H) * (wide ? 0.045 : 0.04)
       const moonX = wide ? W * 0.86 : W * 0.8
-      const moonY = wide ? H * 0.17 : poemEndY + (groundBase - poemEndY) * 0.16
+      const moonY = wide ? H * 0.17 : blockEndY + (groundBase - blockEndY) * 0.16
 
-      L = { k, groundBase, maxH, wide, treeX, treeS, poem, poemX, poemEndY, moonX, moonY, moonR }
+      L = {
+        k, groundBase, maxH, wide, treeX, treeS, poem, poemX, poemEndY, blockEndY, sigX, sigY, sigW, sigFs,
+        moonX, moonY, moonR,
+      }
       B = { x: treeX, y: hillY(treeX) + 3 }
       P0 = { x: W / 2, y: groundBase + 3 }
       Z0 = 1 / treeS
@@ -1211,6 +1128,26 @@ export default function Page() {
         } else if (p.kind === "heart") {
           p.vx *= 1 - 2.2 * dt
           p.vy = p.vy * (1 - 2.2 * dt) - 30 * dt
+        } else if (p.kind === "soil") {
+          // clods of earth: thrown up, fall back and settle on the slope
+          if (p.grounded > 0) {
+            p.grounded += dt
+            p.vx = 0
+            p.vy = 0
+            if (p.grounded > 1.4) p.life = 0
+          } else {
+            p.vy += 980 * dt
+            p.vx *= 1 - 0.6 * dt
+            const gy = surfaceAt(p.x) + 1
+            if (p.vy > 0 && p.y >= gy) {
+              p.y = gy
+              p.grounded = 0.001
+            }
+          }
+        } else if (p.kind === "mote") {
+          // pollen-like light lifted by the impact, drifting up slowly
+          p.vy = lerp(p.vy, -18, dt * 1.2)
+          p.vx = lerp(p.vx, Math.sin(S.clock * 1.3 + p.sway) * 14, dt * 2)
         } else {
           if (p.grounded > 0) {
             p.grounded += dt
@@ -1245,15 +1182,35 @@ export default function Page() {
     }
 
     const drawParticles = () => {
+      // earth, faintly lit by the heart's glow on the side facing it
+      for (const p of particles) {
+        if (p.kind !== "soil") continue
+        const a = Math.min(1, p.life * 2) * (p.grounded > 0 ? 1 - p.grounded / 1.4 : 1)
+        if (a <= 0) continue
+        ctx.setTransform(dpr, 0, 0, dpr, p.x * dpr, p.y * dpr)
+        ctx.globalAlpha = a
+        ctx.beginPath()
+        ctx.ellipse(0, 0, p.size, p.size * 0.8, p.rot, 0, Math.PI * 2)
+        ctx.fillStyle = "#1c0d16"
+        ctx.fill()
+        ctx.beginPath()
+        ctx.arc(-p.size * 0.25, -p.size * 0.3, p.size * 0.45, 0, Math.PI * 2)
+        ctx.fillStyle = `rgba(255,150,190,${0.35 * S.light})`
+        ctx.fill()
+      }
       ctx.globalCompositeOperation = "lighter"
       for (const p of particles) {
-        if (p.kind !== "spark") continue
-        const a = p.life / p.max
-        drawSprite(glowSprites[p.sprite], p.x, p.y, p.size * (0.4 + a * 0.6), 0, a)
+        if (p.kind === "spark") {
+          const a = p.life / p.max
+          drawSprite(glowSprites[p.sprite], p.x, p.y, p.size * (0.4 + a * 0.6), 0, a)
+        } else if (p.kind === "mote") {
+          const a = Math.min(1, p.life / p.max * 1.5, (p.max - p.life) * 3) * (0.6 + 0.4 * Math.sin(S.clock * 5 + p.sway))
+          drawSprite(glowSprites[p.sprite], p.x, p.y, p.size, 0, a * 0.8)
+        }
       }
       ctx.globalCompositeOperation = "source-over"
       for (const p of particles) {
-        if (p.kind === "spark") continue
+        if (p.kind === "spark" || p.kind === "soil" || p.kind === "mote") continue
         let a: number
         if (p.kind === "heart") a = Math.min(1, (p.life / p.max) * 1.6)
         else a = Math.min(1, p.life, (p.max - p.life) * 2) * (p.grounded > 0 ? 1 - p.grounded / 1.6 : 1)
@@ -1286,6 +1243,106 @@ export default function Page() {
     const nearHillY = (x: number) => {
       const t = x / W
       return L.groundBase - 4 - (0.5 + 0.5 * Math.sin(t * 8.2 + 1.3)) * 20 - Math.sin(t * 19 + 2) * 5
+    }
+
+    // How much of the heart's light (steady glow + travelling shock ring)
+    // reaches a point of the ground `d` world px from where it landed
+    const impactLight = (d: number) => {
+      const ad = Math.abs(d)
+      let li = S.light * Math.exp(-((ad / (115 * L.k)) ** 2))
+      if (S.shockT >= 0 && S.shockT < 1.8) {
+        const rw = S.shockT * 320 * L.k
+        li += Math.exp(-(((ad - rw) / (26 * L.k)) ** 2)) * clamp(1 - S.shockT / 1.8) * 0.9
+      }
+      return li
+    }
+
+    // Grass on the front hill (world coords, front-layer transform set).
+    // Blades bend away from the impact as the shock passes and pick up the
+    // heart's pink light, so the fall really happens *in* the landscape.
+    const GRASS_X0 = () => -W * 0.15
+    const grassPaths = [0, 1, 2, 3]
+    const drawGrass = (x0: number, x1: number) => {
+      const t = S.clock
+      const step = Math.max(2.5, 3.2 / layerAt(DEPTH.front).z)
+      const origin = GRASS_X0()
+      const start = origin + Math.ceil((x0 - origin) / step) * step
+      const lightOn = S.light > 0.005 || (S.shockT >= 0 && S.shockT < 1.8)
+      const base = new Path2D()
+      const lit = lightOn ? grassPaths.map(() => new Path2D()) : null
+      for (let x = start; x <= x1; x += step) {
+        const hsh = Math.sin(x * 12.9898) * 43758.5453
+        const rnd = hsh - Math.floor(hsh)
+        let bh = (4 + rnd * 9) * L.k
+        let lean = Math.sin(t * 1.3 + x * 0.012) * 2 + (rnd - 0.5) * 3
+        let li = 0
+        if (lightOn) {
+          const d = x - B.x
+          li = impactLight(d)
+          if (S.shockT >= 0 && S.shockT < 1.8) {
+            const rw = S.shockT * 320 * L.k
+            const push = Math.exp(-(((Math.abs(d) - rw) / (20 * L.k)) ** 2)) * clamp(1 - S.shockT / 1.4)
+            lean += Math.sign(d) * push * 9 * L.k
+            bh *= 1 - push * 0.3
+          }
+        }
+        const y = hillY(x) + 1.5
+        const blade = (p: Path2D) => {
+          p.moveTo(x - 1.1, y)
+          p.quadraticCurveTo(x + lean * 0.4, y - bh * 0.6, x + lean, y - bh)
+          p.quadraticCurveTo(x + lean * 0.3 + 0.4, y - bh * 0.5, x + 1.1, y)
+        }
+        blade(base)
+        if (lit && li > 0.05) blade(lit[Math.min(3, Math.floor(li * 4))])
+      }
+      ctx.fillStyle = "#110714"
+      ctx.fill(base)
+      if (lit) {
+        lit.forEach((p, i) => {
+          ctx.fillStyle = `rgba(255,135,180,${0.14 + i * 0.16})`
+          ctx.fill(p)
+        })
+      }
+    }
+
+    // Pink light pooled on the slope around the heart, clipped to the ground
+    const drawGroundLight = () => {
+      const active = S.light > 0.005 || (S.shockT >= 0 && S.shockT < 1.8)
+      if (!active) return
+      const gx = B.x
+      const gy = hillY(B.x)
+      ctx.save()
+      ctx.beginPath()
+      ctx.moveTo(-W * 0.35, H * 2)
+      for (let x = -W * 0.35; x <= W * 1.35; x += 10) ctx.lineTo(x, hillY(x))
+      ctx.lineTo(W * 1.35, H * 2)
+      ctx.closePath()
+      ctx.clip()
+      ctx.globalCompositeOperation = "lighter"
+      ctx.translate(gx, gy)
+      ctx.scale(1, 0.26) // seen at a grazing angle: a flat ellipse on the ground
+      const R = 170 * L.k
+      if (S.light > 0.005) {
+        const g = ctx.createRadialGradient(0, 0, 0, 0, 0, R)
+        g.addColorStop(0, `rgba(255,120,170,${0.42 * S.light})`)
+        g.addColorStop(0.35, `rgba(220,80,140,${0.18 * S.light})`)
+        g.addColorStop(1, "rgba(220,80,140,0)")
+        ctx.fillStyle = g
+        ctx.fillRect(-R, -R, R * 2, R * 2)
+      }
+      if (S.shockT >= 0 && S.shockT < 1.8) {
+        const rw = S.shockT * 320 * L.k
+        const band = 34 * L.k
+        const outer = rw + band
+        const a = clamp(1 - S.shockT / 1.8) * 0.4
+        const g = ctx.createRadialGradient(0, 0, 0, 0, 0, outer)
+        g.addColorStop(clamp((rw - band) / outer), "rgba(255,150,195,0)")
+        g.addColorStop(clamp(rw / outer), `rgba(255,150,195,${a})`)
+        g.addColorStop(1, "rgba(255,150,195,0)")
+        ctx.fillStyle = g
+        ctx.fillRect(-outer, -outer, outer * 2, outer * 2)
+      }
+      ctx.restore()
     }
 
     const drawLandscape = (dt: number) => {
@@ -1444,20 +1501,8 @@ export default function Page() {
       ctx.fillStyle = hgr
       ctx.fill()
 
-      ctx.beginPath()
-      const step = Math.max(2.5, 3.2 / lf.z)
-      for (let x = -W * 0.15; x <= W * 1.2; x += step) {
-        const hsh = Math.sin(x * 12.9898) * 43758.5453
-        const rnd = hsh - Math.floor(hsh)
-        const bh = (4 + rnd * 9) * L.k
-        const lean = Math.sin(t * 1.3 + x * 0.012) * 2 + (rnd - 0.5) * 3
-        const y = hillY(x) + 1.5
-        ctx.moveTo(x - 1.1, y)
-        ctx.quadraticCurveTo(x + lean * 0.4, y - bh * 0.6, x + lean, y - bh)
-        ctx.quadraticCurveTo(x + lean * 0.3 + 0.4, y - bh * 0.5, x + 1.1, y)
-      }
-      ctx.fillStyle = "#110714"
-      ctx.fill()
+      drawGroundLight()
+      drawGrass(-W * 0.15, W * 1.2)
 
       ctx.beginPath()
       ctx.moveTo(-W * 0.35, hillY(-W * 0.35))
@@ -1500,9 +1545,31 @@ export default function Page() {
           (cacheBox.x1 - cacheBox.x0) * U, (cacheBox.y1 - cacheBox.y0) * U,
         )
       } else {
+        const growTips: GrowTip[] = []
         ctx.setTransform(dpr * U, 0, 0, dpr * U, dpr * baseX, dpr * baseY)
-        renderTree(ctx, tree, p, U * dpr)
+        renderTree(ctx, tree, p, U * dpr, growTips)
         resetTransform()
+        // each growing shoot carries a small bud of light
+        growTips.sort((a, b) => b.s - a.s)
+        ctx.globalCompositeOperation = "lighter"
+        for (let i = 0; i < Math.min(48, growTips.length); i++) {
+          const g = growTips[i]
+          const size = clamp(g.s * U * 7, 5, 22) * (0.85 + 0.15 * Math.sin(S.clock * 6 + i))
+          drawSprite(glowSprites[i % 3 === 0 ? GOLD : PINK], baseX + g.x * U, baseY + g.y * U, size, 0, 0.75)
+        }
+        ctx.globalCompositeOperation = "source-over"
+        resetTransform()
+      }
+      // the heart buried at the foot still lights the trunk from below
+      if (S.light > 0.01) {
+        const r = 0.22 * U
+        const g = ctx.createRadialGradient(baseX, baseY, 0, baseX, baseY, r)
+        g.addColorStop(0, `rgba(255,120,170,${0.3 * S.light})`)
+        g.addColorStop(1, "rgba(255,120,170,0)")
+        ctx.globalCompositeOperation = "lighter"
+        ctx.fillStyle = g
+        ctx.fillRect(baseX - r, baseY - r, r * 2, r * 2)
+        ctx.globalCompositeOperation = "source-over"
       }
     }
 
@@ -1532,11 +1599,56 @@ export default function Page() {
       resetTransform()
     }
 
+    // The heart hits the ground: earth is thrown up, light motes lift off,
+    // the grass is pushed by a ring of light travelling over the slope
+    const plantImpact = (x: number, y: number) => {
+      const k = L.k
+      S.shockT = 0
+      S.shake = 1
+      S.light = 1
+      for (let i = 0; i < 26; i++) {
+        const a = -Math.PI / 2 + (Math.random() - 0.5) * 2.3
+        const v = (140 + Math.random() * 300) * k
+        spawn({
+          kind: "soil", x: x + (Math.random() - 0.5) * 8 * k, y: y - 2, vx: Math.cos(a) * v, vy: Math.sin(a) * v,
+          life: 3, max: 3, size: (1.2 + Math.random() * 2.3) * k * 1.3, rot: Math.random() * 3,
+        })
+      }
+      for (let i = 0; i < 16; i++) {
+        const life = 2 + Math.random() * 2
+        spawn({
+          kind: "mote", x: x + (Math.random() - 0.5) * 36 * k, y: y - Math.random() * 10 * k,
+          vx: (Math.random() - 0.5) * 50, vy: -(30 + Math.random() * 80), life, max: life,
+          size: (6 + Math.random() * 9) * k, sprite: Math.random() > 0.4 ? PINK : GOLD,
+        })
+      }
+      sparkBurst(x, y - 4, 10, 200)
+    }
+
+    // Soft streak of light behind the falling heart
+    const drawTrail = (x: number, y: number, size: number, v: number) => {
+      const len = Math.min(160, v * 0.085) * L.k
+      if (len < 2) return
+      const g = ctx.createLinearGradient(x, y, x, y - len)
+      g.addColorStop(0, "rgba(255,110,160,0.55)")
+      g.addColorStop(1, "rgba(255,110,160,0)")
+      ctx.save()
+      ctx.globalCompositeOperation = "lighter"
+      ctx.fillStyle = g
+      ctx.beginPath()
+      ctx.moveTo(x - size * 0.32, y - size * 0.2)
+      ctx.quadraticCurveTo(x, y - len * 0.4, x, y - len)
+      ctx.quadraticCurveTo(x, y - len * 0.4, x + size * 0.32, y - size * 0.2)
+      ctx.closePath()
+      ctx.fill()
+      ctx.restore()
+    }
+
     const drawBaseGlow = (x: number, y: number, alpha: number) => {
       if (alpha <= 0.01) return
       const r = 140 * L.k
       const g = ctx.createRadialGradient(x, y, 0, x, y, r)
-      g.addColorStop(0, `rgba(255,170,205,${0.5 * alpha})`)
+      g.addColorStop(0, `rgba(255,170,205,${0.4 * alpha})`)
       g.addColorStop(1, "rgba(255,170,205,0)")
       ctx.fillStyle = g
       ctx.fillRect(x - r, y - r, r * 2, r * 2)
@@ -1675,8 +1787,70 @@ export default function Page() {
         ctx.globalAlpha = endA
         drawHeartVector(ctx, hx, hy, 14 * L.k * pulse, "#ff2d55", 16, dpr)
         ctx.restore()
-        drawHint("toca la pantalla", H - Math.max(22, (H - L.groundBase) * 0.45), clamp(endA * 1.5 - 0.5))
       }
+
+      const sigDone = drawSignature(pt - POEM_SCHEDULE.total - 0.9)
+      drawHint("toca la pantalla", H - Math.max(22, (H - L.groundBase) * 0.45), clamp(sigDone * 1.5 - 0.5))
+    }
+
+    // Handwritten signature under the heart: revealed left to right as if
+    // a pen of light were writing it, then underlined with a flourish.
+    // Returns how far along it is (0..1).
+    const drawSignature = (st: number) => {
+      if (st <= 0) return 0
+      const WRITE = 3
+      const u = clamp(st / WRITE)
+      const rev = u < 0.5 ? 2 * u * u : 1 - (-2 * u + 2) ** 2 / 2
+      const { sigX: x, sigY: y, sigW: w, sigFs: fs } = L
+      const pad = fs * 0.6
+      const grad = ctx.createLinearGradient(x, 0, x + w, 0)
+      grad.addColorStop(0, "#ffd6e0")
+      grad.addColorStop(0.5, "#ff9ab5")
+      grad.addColorStop(1, "#ffcba4")
+
+      ctx.save()
+      ctx.beginPath()
+      ctx.rect(x - pad, y - fs * 1.3, (w + pad * 2) * rev, fs * 2)
+      ctx.clip()
+      ctx.font = `${fs}px ${SCRIPT}`
+      ctx.textAlign = "left"
+      ctx.textBaseline = "alphabetic"
+      ctx.shadowColor = "rgba(255,90,140,0.55)"
+      ctx.shadowBlur = 14 * dpr
+      ctx.fillStyle = grad
+      ctx.fillText(FIRMA, x, y)
+      ctx.restore()
+
+      // flourish under the name
+      const fu = clamp((st - WRITE * 0.85) / 1.1)
+      if (fu > 0) {
+        const fl = w * 1.1
+        ctx.save()
+        ctx.beginPath()
+        ctx.moveTo(x + w * 0.04, y + fs * 0.3)
+        ctx.bezierCurveTo(x + w * 0.35, y + fs * 0.48, x + w * 0.75, y + fs * 0.12, x + w * 1.03, y + fs * 0.2)
+        ctx.setLineDash([fl, fl])
+        ctx.lineDashOffset = fl * (1 - easeOutCubic(fu))
+        ctx.strokeStyle = grad
+        ctx.globalAlpha = 0.75
+        ctx.lineWidth = Math.max(1, fs * 0.045)
+        ctx.lineCap = "round"
+        ctx.shadowColor = "rgba(255,90,140,0.5)"
+        ctx.shadowBlur = 8 * dpr
+        ctx.stroke()
+        ctx.restore()
+      }
+
+      // the glowing nib at the writing edge
+      if (u < 1) {
+        ctx.globalCompositeOperation = "lighter"
+        const nx = x - pad + (w + pad * 2) * rev
+        const ny = y - fs * 0.3 + Math.sin(st * 13) * fs * 0.18
+        drawSprite(glowSprites[GOLD], nx, ny, fs * 0.9, 0, 0.9 * clamp(st * 3) * clamp((1 - u) * 6))
+        ctx.globalCompositeOperation = "source-over"
+        resetTransform()
+      }
+      return clamp((st - WRITE * 0.85) / 1.1)
     }
 
     // ── Input ──
@@ -1724,6 +1898,13 @@ export default function Page() {
       cam.z = Z0 ** (1 - e)
       cam.x = lerp(P0.x, B.x, e)
       cam.y = lerp(P0.y, B.y, e)
+      // a small jolt when the heart hits the ground
+      if (S.shake > 0) {
+        cam.x += Math.sin(S.clock * 53) * S.shake * 1.5 * L.k
+        cam.y += Math.sin(S.clock * 71) * S.shake * 3 * L.k
+        S.shake = Math.max(0, S.shake - dt * 3.5)
+      }
+      if (S.shockT >= 0) S.shockT += dt
 
       ctx.setTransform(1, 0, 0, 1, 0, 0)
       ctx.globalAlpha = 1
@@ -1733,7 +1914,6 @@ export default function Page() {
       resetTransform()
 
       const k = L.k
-      const groundCenter = P0.y
       // tree base and scale as seen through the camera
       const treeL = layerAt(DEPTH.front)
       const bx = B.x * treeL.z + treeL.tx
@@ -1757,24 +1937,36 @@ export default function Page() {
           drawIntroText(1 - clamp(S.seedT / 0.5))
           const shrink = easeInOutCubic(clamp(S.seedT / 0.45))
           const size = lerp(72 * k, 13 * k, shrink)
+          const ground = surfaceAt(bx)
+          let stretch = 1
           if (S.seedT > 0.45) {
             S.seedV += 2400 * dt
             S.seedY += S.seedV * dt
-            spawn({
-              kind: "spark", x: W / 2 + (Math.random() - 0.5) * 6, y: S.seedY - 6,
-              vx: (Math.random() - 0.5) * 30, vy: -40, life: 0.5, max: 0.5, size: 12 * k,
-              sprite: Math.random() > 0.5 ? PINK : GOLD,
-            })
+            stretch = 1 + Math.min(0.4, S.seedV / 3600)
+            // the ground brightens as the heart approaches it
+            S.light = clamp(1 - (ground - S.seedY) / (H * 0.55)) ** 2 * 0.75
+            if (Math.random() < 0.25) {
+              spawn({
+                kind: "spark", x: bx + (Math.random() - 0.5) * 4, y: S.seedY - size * 0.4,
+                vx: (Math.random() - 0.5) * 20, vy: -20, life: 0.35, max: 0.35, size: 7 * k,
+                sprite: Math.random() > 0.5 ? PINK : GOLD,
+              })
+            }
           }
-          const target = groundCenter - 8 * k
-          if (S.seedY >= target) {
-            S.seedY = target
+          // impact when the tip of the heart digs into the soil
+          if (S.seedY >= ground - size * 0.35) {
+            S.seedY = ground - size * 0.35
             S.phase = "impact"
             S.impactT = 0
-            sparkBurst(W / 2, target, 42, 380)
+            plantImpact(bx, ground)
           }
+          if (S.seedV > 0) drawTrail(bx, S.seedY, size, S.seedV)
           drawParticles()
-          drawHeartVector(ctx, W / 2, S.seedY, size, "#ff2d55", 30, dpr)
+          ctx.save()
+          ctx.translate(bx, S.seedY)
+          ctx.scale(1 / Math.sqrt(stretch), stretch)
+          drawHeartVector(ctx, 0, 0, size, "#ff2d55", 30, dpr)
+          ctx.restore()
           break
         }
 
@@ -1782,27 +1974,34 @@ export default function Page() {
           S.impactT += dt
           const it = S.impactT
           drawFireflies(clamp(0.5 + it))
-          drawBaseGlow(W / 2, groundCenter, 1 - it * 0.4)
-          // ripples
-          for (let j = 0; j < 3; j++) {
-            const rt = (it - j * 0.18) / 0.95
-            if (rt <= 0 || rt >= 1) continue
-            const rx = easeOutCubic(rt) * 170 * k
-            ctx.strokeStyle = `rgba(255,185,215,${(1 - rt) * 0.6})`
-            ctx.lineWidth = 1.6
-            ctx.beginPath()
-            ctx.ellipse(W / 2, groundCenter, rx, rx * 0.2, 0, 0, Math.PI * 2)
-            ctx.stroke()
-          }
+          S.light = it < 0.1 ? 1 : lerp(1, 0.55, easeOutCubic(clamp((it - 0.1) / 0.9)))
+          const ground = surfaceAt(bx)
+          drawBaseGlow(bx, ground, S.light)
           drawParticles()
-          const sink = clamp(it / 0.6)
-          if (sink < 1) {
+
+          // the heart squashes on contact, then sinks into the earth: the
+          // ground hides it and the grass in front overlaps it
+          const s = 13 * k
+          const sinkP = clamp((it - 0.15) / 0.8) ** 2
+          if (sinkP < 1) {
+            const squash = Math.exp(-it * 9) * Math.cos(it * 30)
             ctx.save()
-            ctx.globalAlpha = 1 - sink
-            drawHeartVector(ctx, W / 2, groundCenter - 8 * k + sink * 8 * k, 13 * k * (1 - sink * 0.6), "#ff2d55", 30, dpr)
+            ctx.beginPath()
+            ctx.moveTo(bx - s * 3, -10)
+            ctx.lineTo(bx + s * 3, -10)
+            for (let sx = bx + s * 3; sx >= bx - s * 3; sx -= 3) ctx.lineTo(sx, surfaceAt(sx) + 1)
+            ctx.closePath()
+            ctx.clip()
+            ctx.translate(bx, ground - s * 0.35 + sinkP * s * 1.4)
+            ctx.scale(1 + squash * 0.28, 1 - squash * 0.28)
+            drawHeartVector(ctx, 0, 0, s, "#ff2d55", 30 * (1 - sinkP * 0.6), dpr)
             ctx.restore()
+            const half = (s * 1.4) / treeL.z
+            setLayer(DEPTH.front)
+            drawGrass(B.x - half, B.x + half)
+            resetTransform()
           }
-          if (it > 1.0) {
+          if (it > 1.1) {
             S.phase = "growing"
             S.growT = 0
           }
@@ -1812,8 +2011,9 @@ export default function Page() {
         case "growing": {
           S.growT += dt
           const p = clamp(S.growT / 6.5)
+          S.light = lerp(0.55, 0.16, p)
           drawFireflies(1)
-          drawBaseGlow(bx, by, 0.6 * (1 - p) + 0.15)
+          drawBaseGlow(bx, by, S.light)
           drawTree(bx, by, U, 1 - (1 - p) ** 1.5)
           drawParticles()
           if (p >= 1) {
@@ -1825,8 +2025,9 @@ export default function Page() {
 
         case "blooming": {
           S.bloomT += dt / 4.2
+          S.light = lerp(S.light, 0.13, dt)
           drawFireflies(1)
-          drawBaseGlow(bx, by, 0.15)
+          drawBaseGlow(bx, by, S.light)
           drawTree(bx, by, U, 1)
           drawLeaves(bx, by, U, S.bloomT, clamp(S.bloomT - 0.5))
           drawParticles()
@@ -1840,8 +2041,9 @@ export default function Page() {
         case "moving":
         case "poem": {
           if (S.phase === "poem") S.poemT += dt
+          S.light = lerp(S.light, 0.13, dt)
           drawFireflies(1)
-          drawBaseGlow(bx, by, 0.15)
+          drawBaseGlow(bx, by, S.light)
           drawTree(bx, by, U, 1)
           drawLeaves(bx, by, U, null, 1)
 
