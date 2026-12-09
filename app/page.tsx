@@ -615,23 +615,23 @@ function renderTree(ctx: CanvasRenderingContext2D, tree: Tree, p: number, px: nu
 }
 
 // Poem reveal timeline (seconds from poem start for every character)
-const CHAR_FADE = 0.7
+const CHAR_FADE = 0.4
 const POEM_SCHEDULE = (() => {
   const sched: number[][] = []
   let t = 0
   for (const line of POEMA) {
     const ts: number[] = []
     if (!line) {
-      t += 0.5
+      t += 0.25
       sched.push(ts)
       continue
     }
     for (const ch of Array.from(line)) {
       ts.push(t)
-      t += ch === " " ? 0.02 : 0.038
-      if (ch === "," || ch === ".") t += 0.18
+      t += ch === " " ? 0.01 : 0.018
+      if (ch === "," || ch === ".") t += 0.09
     }
-    t += 0.3
+    t += 0.15
     sched.push(ts)
   }
   return { sched, total: t + CHAR_FADE }
@@ -1778,7 +1778,7 @@ export default function Page() {
       })
       ctx.restore()
 
-      const endA = clamp((pt - POEM_SCHEDULE.total) / 1.2)
+      const endA = clamp((pt - POEM_SCHEDULE.total) / 0.7)
       if (endA > 0) {
         const pulse = 1 + Math.sin(S.clock * 2.5) * 0.1
         const hx = L.wide ? L.poemX + 14 * L.k : W / 2
@@ -1789,7 +1789,7 @@ export default function Page() {
         ctx.restore()
       }
 
-      const sigDone = drawSignature(pt - POEM_SCHEDULE.total - 0.9)
+      const sigDone = drawSignature(pt - POEM_SCHEDULE.total - 0.5)
       drawHint("toca la pantalla", H - Math.max(22, (H - L.groundBase) * 0.45), clamp(sigDone * 1.5 - 0.5))
     }
 
@@ -1798,7 +1798,7 @@ export default function Page() {
     // Returns how far along it is (0..1).
     const drawSignature = (st: number) => {
       if (st <= 0) return 0
-      const WRITE = 3
+      const WRITE = 1.6
       const u = clamp(st / WRITE)
       const rev = u < 0.5 ? 2 * u * u : 1 - (-2 * u + 2) ** 2 / 2
       const { sigX: x, sigY: y, sigW: w, sigFs: fs } = L
@@ -1887,7 +1887,7 @@ export default function Page() {
 
       // camera: zoomed in on the tree until it has bloomed, then a slow dolly back
       if (S.phase === "moving") {
-        S.moveT += dt / 3.4
+        S.moveT += dt / 1.8
         if (S.moveT >= 1) {
           S.moveT = 1
           S.phase = "poem"
@@ -2010,7 +2010,7 @@ export default function Page() {
 
         case "growing": {
           S.growT += dt
-          const p = clamp(S.growT / 6.5)
+          const p = clamp(S.growT / 3.3)
           S.light = lerp(0.55, 0.16, p)
           drawFireflies(1)
           drawBaseGlow(bx, by, S.light)
@@ -2024,7 +2024,7 @@ export default function Page() {
         }
 
         case "blooming": {
-          S.bloomT += dt / 4.2
+          S.bloomT += dt / 2.1
           S.light = lerp(S.light, 0.13, dt)
           drawFireflies(1)
           drawBaseGlow(bx, by, S.light)
@@ -2049,7 +2049,7 @@ export default function Page() {
 
           // hearts drifting down from the tree
           if (S.phase === "poem") {
-            S.petalAcc += dt * 1.3
+            S.petalAcc += dt * 2.2
             while (S.petalAcc >= 1) {
               S.petalAcc -= 1
               const lf = leaves[Math.floor(Math.random() * leaves.length)]
